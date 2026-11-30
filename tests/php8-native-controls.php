@@ -42,6 +42,25 @@ foreach ([[], [['oid' => '1.2.3', 'iscritical' => true, 'value' => 'unchanged']]
     }
 }
 
+$abandon = new class($connection) extends PageControl {
+    public function prepareAbandon($cookie)
+    {
+        $this->start(1000);
+        $this->cookie = $cookie;
+        $this->pageSize = 0;
+    }
+};
+foreach (['opaque', str_repeat("\x00\xff", 150)] as $cookie) {
+    $abandon->prepareAbandon($cookie);
+    $abandon->next();
+    $controls = null;
+    ldap_get_option($handle, LDAP_OPT_SERVER_CONTROLS, $controls);
+    if (($controls[LdapControlOid::PagedResults]['value'] ?? null) !== ['size' => 0, 'cookie' => $cookie]) {
+        throw new RuntimeException('Native paged-results cancellation control was not accepted.');
+    }
+    $abandon->end();
+}
+
 $connection->setControl(new LdapControl('1.2.3', true, 'first'));
 $connection->setControl(new LdapControl('1.2.4', true, 'second'));
 $connection->setControl(new LdapControl('1.2.3', true, 'updated'));

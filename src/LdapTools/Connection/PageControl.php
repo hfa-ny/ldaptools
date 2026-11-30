@@ -134,7 +134,7 @@ class PageControl
         $controls[] = [
             'oid' => LdapControlOid::PagedResults,
             'iscritical' => true,
-            'value' => ['size' => $this->pageSize, 'cookie' => $this->cookie],
+            'value' => $this->pagedResultsValue(),
         ];
         $result = @ldap_set_option($resource, LDAP_OPT_SERVER_CONTROLS, $controls);
         if (!$result) {
@@ -253,6 +253,36 @@ class PageControl
     public function isEnabled()
     {
         return $this->isEnabled;
+    }
+
+    /**
+     * @return array|string
+     */
+    protected function pagedResultsValue()
+    {
+        if ($this->pageSize > 0) {
+            return ['size' => $this->pageSize, 'cookie' => $this->cookie];
+        }
+        // RFC 2696 abandons a search with size 0, but OpenLDAP's ldap_create_page_control_value() (used by PHP for
+        // array values) rejects sizes below 1. PHP passes string values through as the raw BER control value.
+        $cookie = (string) $this->cookie;
+        $body = "\x02\x01\x00\x04".$this->berLength(strlen($cookie)).$cookie;
+
+        return "\x30".$this->berLength(strlen($body)).$body;
+    }
+
+    /**
+     * @param int $length
+     * @return string
+     */
+    private function berLength($length)
+    {
+        if ($length < 0x80) {
+            return chr($length);
+        }
+        $bytes = ltrim(pack('N', $length), "\x00");
+
+        return chr(0x80 | strlen($bytes)).$bytes;
     }
 
     /**

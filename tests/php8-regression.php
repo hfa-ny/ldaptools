@@ -136,8 +136,49 @@ namespace LdapTools\Connection {
         if (State::$restoreFailure && count($value) === 1) {
             return false;
         }
+        foreach ($value as $i => $control) {
+            if ($control['oid'] !== \LdapTools\Enums\LdapControlOid::PagedResults) {
+                continue;
+            }
+            if (is_array($control['value'])) {
+                // Mirrors OpenLDAP ldap_create_page_control_value(), which rejects page sizes below 1.
+                if ($control['value']['size'] < 1) {
+                    return false;
+                }
+                continue;
+            }
+            $value[$i]['value'] = decodePagedValue($control['value']);
+        }
         State::$controls = $value;
         return true;
+    }
+
+    /** Decodes SEQUENCE { INTEGER size, OCTET STRING cookie } as sent for a raw paged-results value. */
+    function decodePagedValue($ber)
+    {
+        $offset = 0;
+        $readLength = function () use ($ber, &$offset) {
+            $first = ord($ber[$offset++]);
+            if ($first < 0x80) {
+                return $first;
+            }
+            $length = 0;
+            for ($i = 0; $i < ($first & 0x7f); $i++) {
+                $length = ($length << 8) | ord($ber[$offset++]);
+            }
+            return $length;
+        };
+        State::check($ber[$offset++] === "\x30", 'Paged value is not a SEQUENCE.');
+        State::check($readLength() === strlen($ber) - $offset, 'Paged value SEQUENCE length is wrong.');
+        State::check($ber[$offset++] === "\x02", 'Paged value size is not an INTEGER.');
+        $size = ord(substr($ber, $offset + 1, 1));
+        State::check($readLength() === 1, 'Unexpected INTEGER length.');
+        $offset++;
+        State::check($ber[$offset++] === "\x04", 'Paged value cookie is not an OCTET STRING.');
+        $cookieLength = $readLength();
+        $cookie = substr($ber, $offset, $cookieLength);
+        State::check(strlen($cookie) === $cookieLength && $offset + $cookieLength === strlen($ber), 'Cookie length is wrong.');
+        return ['size' => $size, 'cookie' => $cookie];
     }
 
     function ldap_parse_result($connection, $result, &$code, &$dn, &$message, &$refs, &$controls)
@@ -326,6 +367,16 @@ namespace LdapTools\Tests {
         State::check($handler->execute($limited)['count'] === 1500, 'Short pages stopped the search prematurely.');
         $sizes = array_map(fn ($request) => $request[1]['value']['size'], State::$requests);
         State::check($sizes === [1000, 1000, 500, 0], 'Short-page limits calculated incorrectly.');
+    };
+
+    $tests['cursor cancellation encodes long binary cookies'] = function () use ($handler, $query) {
+        $cookie = str_repeat("\x00\xff", 150);
+        State::reset([['count' => 10, 'cookie' => $cookie]]);
+        $limited = clone $query;
+        $limited->setSizeLimit(10);
+        State::check($handler->execute($limited)['count'] === 10, 'Incorrect limited result.');
+        State::check(count(State::$requests) === 2, 'Limit cursor not cancelled.');
+        State::check(State::$requests[1][1]['value'] === ['size' => 0, 'cookie' => $cookie], 'Cancellation cookie corrupted.');
     };
 
     try {
